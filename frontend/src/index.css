@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* VisionRetail Theme Tokens */
+  --color-jet: #0B0B0F;
+  --color-amethyst: #6C3B9B;
+  --color-cyan: #00E5FF;
+  --color-silver: #DCE3EA;
+  --color-aubergine: #321A3D;
+  --color-marigold: #FFC247;
+}
+
+html.vision-large-text { font-size: 112.5%; }
+html.vision-reduced-motion *, html.vision-reduced-motion *::before, html.vision-reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+html:not(.vision-high-contrast-focus) *:focus-visible {
+  outline-width: 2px !important;
+}
+
+@layer base {
+  body {
+    background-color: #0B0B0F;
+    color: #DCE3EA;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+
+  /* High-visibility keyboard focus indicators for accessibility */
+  *:focus-visible {
+    outline: 3px solid #00E5FF !important;
+    outline-offset: 2px !important;
+  }
+
+  /* Respect user preferences for reduced motion */
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Screen reader only utility class */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}

@@ -1,0 +1,57 @@
+﻿# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies
+node_modules/
+**/node_modules/
+
+# Build files
+dist/
+build/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Backup files
+*.bak
+*.before_*
+
+# IDE
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python cache and test output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Frontend build output
+dist/
+build/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Backup files
+*.bak
+*.before_*
+
+# Local environment files
+.env
+.env.*
+!.env.example
