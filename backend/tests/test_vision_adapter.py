@@ -42,7 +42,7 @@ async def test_gemini_request_uses_configured_model(monkeypatch):
         async def __aexit__(self, exc_type, exc_value, traceback):
             return None
 
-        async def post(self, url, json):
+        async def post(self, url, headers=None, json=None):
             requests.append((url, json))
             return FakeResponse()
 

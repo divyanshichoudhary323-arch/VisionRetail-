@@ -94,6 +94,8 @@ class ModularOCRAdapter(OCRProviderAdapter):
         if pref == "auto":
             if settings.OCR_API_KEY:
                 return "ocr_space"
+            if settings.GEMINI_API_KEY:
+                return "gemini"
             if self._has_tesseract():
                 return "tesseract"
         return None
@@ -130,17 +132,84 @@ class ModularOCRAdapter(OCRProviderAdapter):
             )
 
         live = self._active_live_provider()
-        if live == "gemini" and not demo_scenario:
+
+        if demo_scenario:
+            if not settings.AI_MOCK_FALLBACK:
+                raise OCRAdapterError(
+                    "Demo scenarios require AI_MOCK_FALLBACK=True.",
+                    status_code=503,
+                )
+            return self._run_demo_ocr(image_bytes, filename, demo_scenario)
+
+        if live in ("gemini", "tesseract"):
+            primary = live
+            secondary = "tesseract" if primary == "gemini" else "gemini"
+
+            secondary_available = (
+                self._has_tesseract()
+                if secondary == "tesseract"
+                else bool(settings.GEMINI_API_KEY)
+            )
+
+            def quality_score(result: OCRExtractionResult) -> int:
+                return sum(1 for char in result.raw_text if char.isalnum())
+
+            async def run_provider(provider: str) -> OCRExtractionResult:
+                if provider == "gemini":
+                    return await self._call_gemini_ocr(image_bytes, content_type)
+                return self._call_tesseract(image_bytes)
+
+            primary_result = None
+            primary_error = None
+
             try:
-                return await self._call_gemini_ocr(image_bytes, content_type)
-            except OCRAdapterError:
-                if self._has_tesseract():
-                    return self._call_tesseract(image_bytes)
-                raise
-        if live == "ocr_space" and not demo_scenario:
+                primary_result = await run_provider(primary)
+                if not primary_result.poor_quality:
+                    return primary_result
+            except OCRAdapterError as exc:
+                primary_error = exc
+
+            if secondary_available:
+                try:
+                    secondary_result = await run_provider(secondary)
+
+                    if not secondary_result.poor_quality:
+                        return secondary_result
+
+                    if primary_result is None:
+                        return secondary_result
+
+                    best_result = max(
+                        [primary_result, secondary_result],
+                        key=quality_score,
+                    )
+                    best_result.poor_quality = True
+                    best_result.quality_message = (
+                        "Both OCR engines extracted very little readable text. "
+                        "Please capture the label closer, steadily, and in good lighting."
+                    )
+                    return best_result
+
+                except OCRAdapterError:
+                    if primary_result is not None:
+                        return primary_result
+
+                    raise OCRAdapterError(
+                        "Both Gemini and Tesseract failed to read this label. "
+                        f"Primary provider error: {primary_error.message if primary_error else 'Unknown error'}",
+                        status_code=503,
+                    )
+
+            if primary_result is not None:
+                return primary_result
+
+            raise primary_error or OCRAdapterError(
+                "No available OCR provider could process this image.",
+                status_code=503,
+            )
+
+        if live == "ocr_space":
             return await self._call_ocr_space(image_bytes, content_type, filename)
-        if live == "tesseract" and not demo_scenario:
-            return self._call_tesseract(image_bytes)
 
         if not settings.AI_MOCK_FALLBACK:
             raise OCRAdapterError(
@@ -149,6 +218,7 @@ class ModularOCRAdapter(OCRProviderAdapter):
             )
 
         return self._run_demo_ocr(image_bytes, filename, demo_scenario)
+
 
     async def _call_gemini_ocr(self, image_bytes: bytes, content_type: str) -> OCRExtractionResult:
         prompt = (
