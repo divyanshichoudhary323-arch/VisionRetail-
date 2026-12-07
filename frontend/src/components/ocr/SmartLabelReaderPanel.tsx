@@ -150,7 +150,7 @@ export const SmartLabelReaderPanel: React.FC = () => {
       announce(
         isHindi
           ? 'लेबल स्कैनिंग के लिए कैमरा सक्रिय है।'
-          : 'Camera active for label scanning. Align the label and press Capture and Read Label.',
+          : 'Camera active for label scanning. Align the product label and press Detect Label.',
         'assertive'
       );
     } else if (cameraError) {
@@ -408,7 +408,7 @@ export const SmartLabelReaderPanel: React.FC = () => {
                   leftIcon={<Sparkles className="w-5 h-5 text-jet" aria-hidden="true" />}
                   className="flex-1 justify-center font-bold"
                 >
-                  Capture &amp; Read Label
+                  Detect Label
                 </Button>
                 <Button
                   variant="secondary"
