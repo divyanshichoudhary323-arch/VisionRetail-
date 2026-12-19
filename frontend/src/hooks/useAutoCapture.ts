@@ -22,6 +22,7 @@ interface Options {
   onCapture: (file: File) => Promise<void> | void;
   announce: (message: string) => void;
   debug?: boolean;
+  paused?: boolean; // when true, nothing is checked or captured (used while the app is speaking)
 }
 
 function analyse(ctx: CanvasRenderingContext2D, video: HTMLVideoElement) {
@@ -69,6 +70,7 @@ export function useAutoCapture({
   onCapture,
   announce,
   debug = false,
+  paused = false,
 }: Options) {
   const [active, setActive] = useState(false);
   const [status, setStatus] = useState('Auto scan is off.');
@@ -86,10 +88,12 @@ export function useAutoCapture({
   const captureFrameRef = useRef(captureFrame);
   const onCaptureRef = useRef(onCapture);
   const announceRef = useRef(announce);
+  const pausedRef = useRef(paused);
   useEffect(() => {
     captureFrameRef.current = captureFrame;
     onCaptureRef.current = onCapture;
     announceRef.current = announce;
+    pausedRef.current = paused;
   });
 
   const hint = useCallback((text: string, force = false) => {
@@ -117,6 +121,12 @@ export function useAutoCapture({
     const timer = window.setInterval(async () => {
       const video = videoRef.current;
       if (!video || video.videoWidth === 0 || busyRef.current) return;
+
+      if (pausedRef.current) {
+        prevRef.current = null;
+        steadySinceRef.current = null;
+        return;
+      }
 
       if (!canvasRef.current) {
         const c = document.createElement('canvas');
@@ -220,5 +230,12 @@ export function useAutoCapture({
     announceRef.current('Auto scan stopped.');
   }, []);
 
-  return { active, status, start, stop };
+  // Forget the last scanned picture so the next steady frame is scanned again (used after an unclear read).
+  const rearm = useCallback(() => {
+    capturedRef.current = null;
+    steadySinceRef.current = null;
+    lastScanRef.current = Date.now() - MIN_GAP_MS + 1500;
+  }, []);
+
+  return { active, status, start, stop, rearm };
 }

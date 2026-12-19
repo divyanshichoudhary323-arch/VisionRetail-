@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import os
+import re
 import shutil
 from typing import Optional
 
@@ -164,6 +165,12 @@ class ModularOCRAdapter(OCRProviderAdapter):
 
             try:
                 primary_result = await run_provider(primary)
+                if (
+                    primary == "gemini"
+                    and primary_result.poor_quality
+                    and primary_result.framing_hint is not None
+                ):
+                    return primary_result
                 if not primary_result.poor_quality:
                     return primary_result
             except OCRAdapterError as exc:
@@ -233,6 +240,15 @@ class ModularOCRAdapter(OCRProviderAdapter):
             "printed under the bars and every digit is readable, also write it again on its own line as "
             "'Barcode: ' followed by the digits with no spaces. If any digit is unreadable, do not write that "
             "number at all. "
+            "After all the text, add one last line that starts with FRAMING: followed by exactly one word from "
+            "this list. This line is advice about the picture, not label text. GOOD = the label is fully visible "
+            "and readable. MOVE_LEFT = the printed details are cut off at, or sit mostly at, the left side of "
+            "the picture, so the package should move toward the left of the picture. MOVE_RIGHT, MOVE_UP and "
+            "MOVE_DOWN work the same way for right, top and bottom. CLOSER = the text is too small to read. "
+            "FARTHER = the package is too close, so the picture is out of focus or the text is cut off on several "
+            "sides. TILT = glare or a steep angle hides the text. TURN_OVER = only the front of the package is "
+            "visible and there are no dates, price or ingredients. DARK = too dark to read. NO_LABEL = no package "
+            "or label is visible. "
             "If there is no readable text at all, reply exactly: NO_READABLE_TEXT"
         )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent"
@@ -264,6 +280,15 @@ class ModularOCRAdapter(OCRProviderAdapter):
 
         if text.startswith("```"):
             text = text.strip("`").strip()
+        m = re.search(r"(?im)^[\s*#>\-]*FRAMING\s*:\s*\**\s*([A-Z_]+)", text)
+        hint = m.group(1).upper() if m else None
+        allowed = {
+            "GOOD", "MOVE_LEFT", "MOVE_RIGHT", "MOVE_UP", "MOVE_DOWN",
+            "CLOSER", "FARTHER", "TILT", "TURN_OVER", "DARK", "NO_LABEL",
+        }
+        if hint not in allowed:
+            hint = None
+        text = re.sub(r"(?im)^[\s*#>\-]*FRAMING\s*:.*$", "", text).strip()
         if text.upper().startswith("NO_READABLE_TEXT"):
             text = ""
         poor = len(text) < 15
@@ -278,6 +303,7 @@ class ModularOCRAdapter(OCRProviderAdapter):
                 else None
             ),
             status_message="Read label text using Gemini Vision.",
+            framing_hint=hint,
         )
 
     def _call_tesseract(self, image_bytes: bytes) -> OCRExtractionResult:

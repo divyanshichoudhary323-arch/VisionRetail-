@@ -38,6 +38,7 @@ class SmartLabelService:
         quality_message: Optional[str] = None,
         image_metadata: Optional[dict] = None,
         reference_date: Optional[date] = None,
+        framing_hint: Optional[str] = None,
     ) -> SmartLabelResponse:
         is_hindi = "hi" in language.lower()
         clean_text = raw_text or ""
@@ -79,6 +80,7 @@ class SmartLabelService:
             disclaimer=disclaimer,
             poor_image_quality=is_poor,
             quality_message=quality_message,
+            framing_hint=framing_hint,
             raw_ocr_text=clean_text,
             product_name=parsed["product_name"],
             ingredients=parsed["ingredients"],
@@ -131,6 +133,7 @@ class SmartLabelService:
             poor_quality=ocr_res.poor_quality,
             quality_message=ocr_res.quality_message,
             image_metadata=metadata,
+            framing_hint=ocr_res.framing_hint,
         )
 
     def _build_spoken_summary(
