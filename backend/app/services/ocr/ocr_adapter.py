@@ -228,6 +228,11 @@ class ModularOCRAdapter(OCRProviderAdapter):
             "Put the product name and brand on the first line. Keep each item on its own line and keep labels "
             "such as MRP, Mfg, Expiry, Best Before and Ingredients exactly as printed. "
             "Do not guess, translate, summarize or add anything. If a word or number is unreadable, skip it. "
+            "When a label shows both an MRP and a unit price (for example per ml or per gram), write both on "
+            "separate lines with their printed labels. Write barcode numbers as printed; if a barcode number is "
+            "printed under the bars and every digit is readable, also write it again on its own line as "
+            "'Barcode: ' followed by the digits with no spaces. If any digit is unreadable, do not write that "
+            "number at all. "
             "If there is no readable text at all, reply exactly: NO_READABLE_TEXT"
         )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent"

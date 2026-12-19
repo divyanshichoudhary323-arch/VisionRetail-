@@ -3,35 +3,37 @@ import { useNavigate } from 'react-router-dom';
 import { Mic, MicOff } from 'lucide-react';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import { useLiveAnnouncer } from '@/components/common/LiveAnnouncer';
-import { getLocalPreferences } from '@/services/userPreferences';
+import { getLocalPreferences, setLocalLanguage } from '@/services/userPreferences';
 
 type Lang = 'en-US' | 'hi-IN';
 
 const TEXT: Record<
   Lang,
-  { welcome: string; hint: string; unknown: string; label: string; compare: string; home: string; micBlocked: string }
+  { welcome: string; hint: string; unknown: string; label: string; compare: string; home: string; micBlocked: string; langSet: string }
 > = {
   'en-US': {
     welcome:
       'The app has started. Please tell me what you would like to scan. ' +
-      'Say start detection to identify a product, or read label to read its text.',
-    hint: 'Say: "start detection", "read label", "compare", "home", "stop" or "help".',
+      'Say start detection to identify a product, or read label to read its text. You can say Hindi to change the language.',
+    hint: 'Say: "start detection", "read label", "compare", "home", "stop" or "help". Say "Hindi" to change language.',
     unknown: 'Sorry, I did not understand. Say start detection, or read label.',
     label: 'Opening the label reader.',
     compare: 'Opening product comparison.',
     home: 'Going to the home page.',
     micBlocked: 'The microphone is blocked. Please allow microphone access in the browser address bar.',
+    langSet: 'Language set to English.',
   },
   'hi-IN': {
     welcome:
       'ऐप शुरू हो गया है। आप क्या स्कैन करना चाहते हैं? ' +
-      'उत्पाद पहचानने के लिए स्कैन कहें, या लेबल पढ़ने के लिए लेबल पढ़ो कहें।',
-    hint: 'बोलें: "स्कैन", "लेबल पढ़ो", "तुलना", "होम", "रुको" या "मदद"।',
+      'उत्पाद पहचानने के लिए स्कैन कहें, या लेबल पढ़ने के लिए लेबल पढ़ो कहें। अंग्रेज़ी कहें तो भाषा अंग्रेज़ी हो जाएगी।',
+    hint: 'बोलें: "स्कैन", "लेबल पढ़ो", "तुलना", "होम", "रुको" या "मदद"। भाषा बदलने के लिए "English" कहें।',
     unknown: 'माफ़ कीजिए, मैं समझ नहीं पाया। स्कैन कहें, या लेबल पढ़ो कहें।',
     label: 'लेबल रीडर खोल रहा हूँ।',
     compare: 'उत्पाद तुलना खोल रहा हूँ।',
     home: 'होम पेज पर जा रहा हूँ।',
     micBlocked: 'माइक्रोफ़ोन बंद है। कृपया ब्राउज़र में माइक्रोफ़ोन की अनुमति दें।',
+    langSet: 'भाषा हिंदी कर दी गई है।',
   },
 };
 
@@ -46,15 +48,18 @@ const SpeechRecognitionCtor: any =
 export const VoiceAgent: React.FC = () => {
   const navigate = useNavigate();
   const { announce } = useLiveAnnouncer();
-  const { speak, stopSpeaking, isSpeaking, isSupported: ttsSupported } = useTextToSpeech();
+  const { speak, stopSpeaking, isSupported: ttsSupported } = useTextToSpeech();
 
-  const language: Lang = getLocalPreferences().language === 'hi-IN' ? 'hi-IN' : 'en-US';
+  const [language, setLanguage] = useState<Lang>(() =>
+    getLocalPreferences().language === 'hi-IN' ? 'hi-IN' : 'en-US'
+  );
   const t = TEXT[language];
 
   const [started, setStarted] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [listening, setListening] = useState(false);
   const [heard, setHeard] = useState('');
+  const [anySpeaking, setAnySpeaking] = useState(false);
 
   const recRef = useRef<any>(null);
   const enabledRef = useRef(true);
@@ -62,6 +67,16 @@ export const VoiceAgent: React.FC = () => {
   const speakingRef = useRef(false);
   const langRef = useRef<Lang>(language);
   langRef.current = language;
+
+  useEffect(() => {
+    const onPreferencesUpdated = () => {
+      const newLanguage: Lang = getLocalPreferences().language === 'hi-IN' ? 'hi-IN' : 'en-US';
+      langRef.current = newLanguage;
+      setLanguage(newLanguage);
+    };
+    window.addEventListener('visionretail:preferences-updated', onPreferencesUpdated);
+    return () => window.removeEventListener('visionretail:preferences-updated', onPreferencesUpdated);
+  }, []);
 
   const say = useCallback(
     (text: string) => {
@@ -84,9 +99,28 @@ export const VoiceAgent: React.FC = () => {
     if (/\b(stop|cancel|pause)\b|रुको|रुक|बंद/.test(text)) {
       stopSpeaking();
       window.dispatchEvent(new Event('vr:stop'));
+    } else if (/\b(hindi)\b|हिंदी|हिन्दी/.test(text)) {
+      const newLang: Lang = 'hi-IN';
+      setLocalLanguage(newLang);
+      setLanguage(newLang);
+      langRef.current = newLang;
+      window.dispatchEvent(new CustomEvent('vr:language', { detail: newLang }));
+      recRef.current?.abort();
+      const confirmation = TEXT[newLang].langSet;
+      announce(confirmation, 'polite');
+      if (ttsSupported) speak(confirmation, newLang);
+    } else if (/\b(english)\b|अंग्रेज़ी|अंग्रेजी|इंग्लिश/.test(text)) {
+      const newLang: Lang = 'en-US';
+      setLocalLanguage(newLang);
+      setLanguage(newLang);
+      langRef.current = newLang;
+      window.dispatchEvent(new CustomEvent('vr:language', { detail: newLang }));
+      recRef.current?.abort();
+      const confirmation = TEXT[newLang].langSet;
+      announce(confirmation, 'polite');
+      if (ttsSupported) speak(confirmation, newLang);
     } else if (/\b(label|read|text|ocr)\b|लेबल|पढ़|पढ/.test(text)) {
       stopSpeaking();
-      sayRef.current(t.label);
       navigate('/label-reader', { state: { autostart: Date.now() } });
     } else if (/\b(compare|comparison)\b|तुलना/.test(text)) {
       stopSpeaking();
@@ -115,7 +149,7 @@ export const VoiceAgent: React.FC = () => {
     if (!enabledRef.current || !startedRef.current || speakingRef.current || recRef.current) return;
 
     const rec = new SpeechRecognitionCtor();
-    rec.lang = langRef.current;
+    rec.lang = langRef.current === 'hi-IN' ? 'hi-IN' : 'en-IN';
     rec.continuous = true;
     rec.interimResults = false;
 
@@ -149,17 +183,28 @@ export const VoiceAgent: React.FC = () => {
     }
   }, []);
 
+  // Any speech in the whole app (this component or any page) pauses the microphone.
+  useEffect(() => {
+    let count = 0;
+    const onTts = (e: Event) => {
+      count = Math.max(0, count + ((e as CustomEvent<boolean>).detail ? 1 : -1));
+      setAnySpeaking(count > 0);
+    };
+    window.addEventListener('vr:tts', onTts);
+    return () => window.removeEventListener('vr:tts', onTts);
+  }, []);
+
   // Do not listen while the app is talking (so it never hears itself).
   useEffect(() => {
-    speakingRef.current = isSpeaking;
-    if (isSpeaking) {
+    speakingRef.current = anySpeaking;
+    if (anySpeaking) {
       recRef.current?.abort();
       return;
     }
     if (!startedRef.current) return;
     const id = setTimeout(startRec, 500);
     return () => clearTimeout(id);
-  }, [isSpeaking, startRec]);
+  }, [anySpeaking, startRec]);
 
   // ---- welcome: runs on the very first touch or key press anywhere ----
   useEffect(() => {
@@ -206,7 +251,7 @@ export const VoiceAgent: React.FC = () => {
     ? 'Voice commands need Chrome or Edge'
     : !started
     ? 'Voice assistant ready. Touch the screen or press any key to begin.'
-    : isSpeaking
+    : anySpeaking
     ? 'Speaking…'
     : listening
     ? 'Listening…'

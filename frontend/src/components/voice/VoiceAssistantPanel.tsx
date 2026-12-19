@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import { sendVoiceCommand, VoiceCommandResponse } from '@/services/voiceApi';
@@ -35,6 +35,12 @@ export const VoiceAssistantPanel: React.FC = () => {
   const { announce } = useLiveAnnouncer();
 
   const isHindi = selectedLanguage === 'hi-IN';
+
+  useEffect(() => {
+    const onLang = (e: Event) => setSelectedLanguage((e as CustomEvent<'en-US' | 'hi-IN'>).detail);
+    window.addEventListener('vr:language', onLang);
+    return () => window.removeEventListener('vr:language', onLang);
+  }, []);
 
   // Text-To-Speech hook
   const {

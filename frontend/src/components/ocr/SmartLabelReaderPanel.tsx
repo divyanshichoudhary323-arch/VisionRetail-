@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useCamera } from '@/hooks/useCamera';
+import { useAutoCapture } from '@/hooks/useAutoCapture';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import { useLiveAnnouncer } from '@/components/common/LiveAnnouncer';
 import { useAuth } from '@/context/AuthContext';
@@ -41,6 +43,34 @@ import {
 
 const ALLOWED_EXTENSIONS = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 
+// What auto read says. The hook gives English product wording; the label reader says it for labels.
+const LABEL_HINTS: Record<string, { en: string; hi: string }> = {
+  'It is too dark. Move to a brighter place.': {
+    en: 'It is too dark. Move to a brighter place.',
+    hi: 'रोशनी कम है। कृपया तेज़ रोशनी में जाएं।',
+  },
+  'Hold the product still.': { en: 'Hold the package still.', hi: 'पैकेट को स्थिर पकड़ें।' },
+  'Move the product a little closer to the camera.': {
+    en: 'Move the package a little closer to the camera.',
+    hi: 'पैकेट को कैमरे के थोड़ा और करीब लाएं।',
+  },
+  'Hold still. Scanning.': { en: 'Hold still. Please wait.', hi: 'स्थिर रहें। कृपया प्रतीक्षा करें।' },
+  'Could not take the picture. Please try again.': {
+    en: 'Could not take the picture. Please try again.',
+    hi: 'तस्वीर नहीं ली जा सकी। कृपया फिर कोशिश करें।',
+  },
+  'The scan failed. Please try again.': {
+    en: 'The reading failed. Please try again.',
+    hi: 'पढ़ना विफल हुआ। कृपया फिर कोशिश करें।',
+  },
+  'The camera could not start.': { en: 'The camera could not start.', hi: 'कैमरा शुरू नहीं हो सका।' },
+  'Auto scan is on. Hold the product in front of the camera and keep it still.': {
+    en: 'Label reading is on. Hold the side of the package with the writing in front of the camera and keep it still.',
+    hi: 'लेबल पढ़ना चालू है। पैकेट का लिखा हुआ हिस्सा कैमरे के सामने स्थिर पकड़ें।',
+  },
+  'Auto scan stopped.': { en: 'Label reading stopped.', hi: 'लेबल पढ़ना बंद हुआ।' },
+};
+
 export const SmartLabelReaderPanel: React.FC = () => {
   const [statusInfo, setStatusInfo] = useState<OCRStatusResponse | null>(null);
   const [language, setLanguage] = useState<'en-US' | 'hi-IN'>(() => getLocalPreferences().language === 'hi-IN' ? 'hi-IN' : 'en-US');
@@ -54,6 +84,12 @@ export const SmartLabelReaderPanel: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { announce } = useLiveAnnouncer();
   const isHindi = language === 'hi-IN';
+
+  useEffect(() => {
+    const onLang = (e: Event) => setLanguage((e as CustomEvent<'en-US' | 'hi-IN'>).detail);
+    window.addEventListener('vr:language', onLang);
+    return () => window.removeEventListener('vr:language', onLang);
+  }, []);
 
   const {
     videoRef,
@@ -195,6 +231,71 @@ export const SmartLabelReaderPanel: React.FC = () => {
     announce('Cleared previous label scan. Ready to capture or upload another label.', 'polite');
   };
 
+  // ---- Hands-free auto read: hold the label still and it is read automatically ----
+  const speakingRef = useRef(false);
+  const quietUntilRef = useRef(0);
+  useEffect(() => {
+    speakingRef.current = isSpeaking;
+  }, [isSpeaking]);
+
+  const announceHint = (message: string) => {
+    const entry = LABEL_HINTS[message];
+    const text = entry ? (isHindi ? entry.hi : entry.en) : message;
+    announce(text, 'polite');
+    // do not talk over a result that is still being read out
+    if (ttsSupported && !speakingRef.current && Date.now() > quietUntilRef.current) {
+      speak(text, language);
+    }
+  };
+
+  const autoScan = useAutoCapture({
+    videoRef,
+    isStreaming,
+    startCamera,
+    captureFrame,
+    onCapture: async (file) => {
+      await runOCR(file, 'camera');
+      quietUntilRef.current = Date.now() + 8000;
+    },
+    announce: announceHint,
+  });
+
+  // Started by the voice assistant ("read label"): begin auto read by itself.
+  const location = useLocation();
+  const autostartStamp = (location.state as { autostart?: number | boolean } | null)?.autostart;
+  const lastAutostart = useRef<unknown>(null);
+  useEffect(() => {
+    if (autostartStamp && lastAutostart.current !== autostartStamp) {
+      lastAutostart.current = autostartStamp;
+      void autoScan.start();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autostartStamp]);
+
+  // The voice assistant says "stop": stop auto read and switch the camera off.
+  useEffect(() => {
+    const onStop = () => {
+      autoScan.stop();
+      stopCamera();
+    };
+    window.addEventListener('vr:stop', onStop);
+    return () => window.removeEventListener('vr:stop', onStop);
+  });
+
+  // Alt+A starts or stops auto read.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.code === 'KeyA') {
+        e.preventDefault();
+        if (autoScan.active) autoScan.stop();
+        else void autoScan.start();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   const isDemoActive = statusInfo ? !statusInfo.ocr_configured : true;
   const activeCameraAlert =
     cameraError ||
@@ -302,6 +403,38 @@ export const SmartLabelReaderPanel: React.FC = () => {
           </div>
         </div>
       )}
+
+      <Card className="border-cyan/60 p-4 sm:p-6 space-y-3 text-left">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-cyan" aria-hidden="true" />
+              Hands-Free Auto Read
+            </h2>
+            <p className="text-sm text-silver-muted">
+              Say &ldquo;read label&rdquo; or press <strong className="text-white">Alt + A</strong>, then hold the
+              label in front of the camera and keep it still for about two seconds. It is read automatically and
+              the result is spoken.
+            </p>
+          </div>
+          <Button
+            variant={autoScan.active ? 'warning' : 'accent'}
+            size="lg"
+            onClick={() => {
+              if (autoScan.active) autoScan.stop();
+              else void autoScan.start();
+            }}
+            disabled={isReading && !autoScan.active}
+            leftIcon={<Sparkles className="w-5 h-5" aria-hidden="true" />}
+            className="font-bold justify-center"
+          >
+            {autoScan.active ? 'Stop Auto Read' : 'Start Auto Read'}
+          </Button>
+        </div>
+        <p role="status" aria-live="polite" className="text-sm font-semibold text-cyan">
+          {autoScan.status}
+        </p>
+      </Card>
 
       {/* 2. Camera Capture & Image Upload */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

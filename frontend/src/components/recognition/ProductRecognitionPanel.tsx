@@ -53,6 +53,12 @@ export const ProductRecognitionPanel: React.FC = () => {
   const { announce } = useLiveAnnouncer();
   const isHindi = language === 'hi-IN';
 
+  useEffect(() => {
+    const onLang = (e: Event) => setLanguage((e as CustomEvent<'en-US' | 'hi-IN'>).detail);
+    window.addEventListener('vr:language', onLang);
+    return () => window.removeEventListener('vr:language', onLang);
+  }, []);
+
   const {
     videoRef,
     isSupported: cameraSupported,

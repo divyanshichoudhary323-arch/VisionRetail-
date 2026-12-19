@@ -60,6 +60,12 @@ export const ProductComparisonPanel: React.FC<ProductComparisonPanelProps> = ({
   const t = (english: string, hindi: string) => isHindi ? hindi : english;
 
   useEffect(() => {
+    const onLang = (e: Event) => setLanguage((e as CustomEvent<'en-US' | 'hi-IN'>).detail);
+    window.addEventListener('vr:language', onLang);
+    return () => window.removeEventListener('vr:language', onLang);
+  }, []);
+
+  useEffect(() => {
     searchProductsApi('', 'text')
       .then((res) => {
         setCatalog(res.results);

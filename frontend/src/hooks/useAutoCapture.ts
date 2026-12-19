@@ -3,12 +3,12 @@ import type { RefObject } from 'react';
 
 // ---- Tuning values: adjust these if scanning starts too easily or never starts ----
 const CHECK_INTERVAL_MS = 400; // how often a small copy of the camera frame is checked
-const STEADY_MS = 2000; // the product must be held still and sharp this long
+const STEADY_MS = 800; // the product must be held still and sharp this long
 const MIN_BRIGHTNESS = 25; // 0-255, below this the picture is too dark
 const MIN_DETAIL = 40; // sharpness score, below this the picture is blurry or empty
-const MAX_MOTION = 7; // average pixel change between checks, above this it is moving
+const MAX_MOTION = 12; // average pixel change between checks, above this it is moving
 const NEW_SCENE_CHANGE = 22; // how different the picture must be to count as a new product
-const MIN_GAP_MS = 6000; // minimum time between two scans (protects the Gemini quota)
+const MIN_GAP_MS = 4000; // minimum time between two scans (protects the Gemini quota)
 const HINT_GAP_MS = 5000; // minimum time between spoken hints
 const WARMUP_MS = 1500; // ignore the first frames while the camera adjusts its exposure
 const W = 160;
