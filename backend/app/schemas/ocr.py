@@ -49,6 +49,7 @@ class SmartLabelResponse(BaseModel):
     disclaimer: Optional[str] = None
     poor_image_quality: bool = False
     quality_message: Optional[str] = None
+    framing_hint: Optional[str] = None
 
     # Preserved raw OCR text verbatim
     raw_ocr_text: str

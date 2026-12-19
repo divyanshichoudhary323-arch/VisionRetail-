@@ -224,6 +224,23 @@ export function useTextToSpeech() {
     [rate, speakLocal]
     );
 
+  // Tell the rest of the app when any speech starts or stops (used by the voice assistant).
+  const lastBroadcastRef = useRef(false);
+  useEffect(() => {
+    if (lastBroadcastRef.current === isSpeaking) return;
+    lastBroadcastRef.current = isSpeaking;
+    window.dispatchEvent(new CustomEvent('vr:tts', { detail: isSpeaking }));
+  }, [isSpeaking]);
+  useEffect(
+    () => () => {
+      if (lastBroadcastRef.current) {
+        lastBroadcastRef.current = false;
+        window.dispatchEvent(new CustomEvent('vr:tts', { detail: false }));
+      }
+    },
+    []
+  );
+
   return {
 
     isSupported,

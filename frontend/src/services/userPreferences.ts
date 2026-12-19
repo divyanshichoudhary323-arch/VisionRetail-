@@ -35,3 +35,9 @@ export function applyUserPreferences(settings: UserSettings): void {
   root.classList.toggle('vision-high-contrast-focus', settings.high_contrast_focus);
   window.dispatchEvent(new CustomEvent('visionretail:preferences-updated', { detail: preferences }));
 }
+
+export function setLocalLanguage(language: 'en-US' | 'hi-IN'): void {
+  const preferences = { ...getLocalPreferences(), language };
+  localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
+  window.dispatchEvent(new CustomEvent('visionretail:preferences-updated', { detail: preferences }));
+}

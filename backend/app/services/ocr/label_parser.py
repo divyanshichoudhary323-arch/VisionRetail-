@@ -56,7 +56,7 @@ def _parse_date_string(raw: str) -> Tuple[Optional[date], bool, str]:
     Supports:
     - YYYY-MM-DD / YYYY/MM/DD
     - DD/MM/YYYY / DD-MM-YYYY / DD.MM.YYYY
-    - MM/YYYY / MM-YYYY (uses last day of month for best-before/expiry safety)
+    - MM/YYYY / MM-YYYY / MM.YYYY (uses last day of month for expiry safety)
     - DD Mon YYYY / Mon DD, YYYY / Mon YYYY
     """
     s = raw.strip()
@@ -90,7 +90,7 @@ def _parse_date_string(raw: str) -> Tuple[Optional[date], bool, str]:
             return None, False, f"Invalid calendar date '{s}'"
 
     # 3. MM/YYYY or MM-YYYY
-    m = re.match(r"^(\d{1,2})[-/](\d{4})$", s)
+    m = re.match(r"^(\d{1,2})[-/.](\d{4})$", s)
     if m:
         mo, y = int(m.group(1)), int(m.group(2))
         if 1 <= mo <= 12:
@@ -121,7 +121,7 @@ def _parse_date_string(raw: str) -> Tuple[Optional[date], bool, str]:
                 return None, False, f"Invalid calendar date '{s}'"
 
     # 6. Mon YYYY or Month YYYY
-    m = re.match(r"^([A-Za-z]+)\s+(\d{4})$", s)
+    m = re.match(r"^([A-Za-z]+)[\s/-]+(\d{4})$", s)
     if m:
         mon_str, y = m.group(1).lower(), int(m.group(2))
         mo = MONTH_MAP.get(mon_str)
@@ -131,18 +131,35 @@ def _parse_date_string(raw: str) -> Tuple[Optional[date], bool, str]:
 
     return None, False, f"Unrecognized date format '{s}'"
 
-def _extract_labeled_date(lines: List[str], keywords: List[str]) -> ExtractedDateInfo:
+def _month_year_parts(raw: str) -> Optional[Tuple[int, int]]:
+    numeric = re.match(r"^(\d{1,2})[-/.](\d{4})$", raw.strip())
+    if numeric:
+        month, year = int(numeric.group(1)), int(numeric.group(2))
+        return (year, month) if 1 <= month <= 12 else None
+
+    named = re.match(r"^([A-Za-z]+)[\s/-]+(\d{4})$", raw.strip())
+    if named:
+        month = MONTH_MAP.get(named.group(1).lower())
+        if month:
+            return int(named.group(2)), month
+    return None
+
+def _extract_labeled_date(
+    lines: List[str],
+    keywords: List[str],
+    preserve_month_precision: bool = False,
+) -> ExtractedDateInfo:
     date_token_pattern = (
         r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}"
         r"|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}"
-        r"|\d{1,2}[-/]\d{4}"
+        r"|\d{1,2}[-/.]\d{4}"
         r"|\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{4}"
         r"|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}"
-        r"|[A-Za-z]{3,9}\s+\d{4})"
+        r"|[A-Za-z]{3,9}[\s/-]+\d{4})"
     )
     kw_pattern = "|".join(keywords)
     full_regex = re.compile(
-        rf"(?:{kw_pattern})\s*(?:date|on|before|by)?\s*[:\-]?\s*{date_token_pattern}",
+        rf"(?:{kw_pattern})\.?\s*(?:date|on|before|by)?\s*[:\-]?\s*{date_token_pattern}",
         re.IGNORECASE,
     )
 
@@ -151,10 +168,16 @@ def _extract_labeled_date(lines: List[str], keywords: List[str]) -> ExtractedDat
         if match:
             raw_val = match.group(1).strip()
             parsed_dt, is_valid, msg = _parse_date_string(raw_val)
+            normalized = parsed_dt.isoformat() if parsed_dt else None
+            month_parts = _month_year_parts(raw_val) if preserve_month_precision else None
+            if is_valid and month_parts:
+                year, month = month_parts
+                normalized = f"{year:04d}-{month:02d}"
+                msg = "Validated month/year date (month precision)"
             return ExtractedDateInfo(
                 detected=True,
                 raw_value=raw_val,
-                normalized_date=parsed_dt.isoformat() if parsed_dt else None,
+                normalized_date=normalized,
                 is_valid=is_valid,
                 validation_message=msg,
             )
@@ -183,21 +206,33 @@ def _validate_upca_checksum(digits: str) -> Optional[bool]:
     return check == int(digits[11])
 
 def _extract_barcode(lines: List[str]) -> BarcodeInfo:
-    labeled_re = re.compile(r"(?:barcode|ean|upc|gtin)\s*[:\-]?\s*(\d{8,14})", re.IGNORECASE)
-    standalone_re = re.compile(r"^\s*(\d{8}|\d{12}|\d{13}|\d{14})\s*$")
+    valid_lengths = {8, 12, 13, 14}
+    labeled_re = re.compile(
+        r"(?:barcode|ean|upc|gtin)\s*[:\-]?\s*(\d+(?: \d+)*)(?!\d)",
+        re.IGNORECASE,
+    )
+    standalone_re = re.compile(r"^\s*(\d+(?: \d+)+|\d+)\s*$")
 
     code = None
     for line in lines:
+        if re.search(r"\b(?:phone|mobile|telephone|tel|contact)\b", line, re.IGNORECASE):
+            continue
         m = labeled_re.search(line)
         if m:
-            code = m.group(1)
-            break
+            candidate = m.group(1).replace(" ", "")
+            if len(candidate) in valid_lengths:
+                code = candidate
+                break
     if not code:
         for line in lines:
+            if re.search(r"\b(?:phone|mobile|telephone|tel|contact)\b", line, re.IGNORECASE):
+                continue
             m = standalone_re.match(line)
             if m:
-                code = m.group(1)
-                break
+                candidate = m.group(1).replace(" ", "")
+                if len(candidate) in valid_lengths:
+                    code = candidate
+                    break
 
     if not code:
         return BarcodeInfo(detected=False)
@@ -328,7 +363,32 @@ def _extract_nutrition(lines: List[str]) -> Optional[NutritionFacts]:
     )
 
 def _extract_price(lines: List[str]) -> Optional[str]:
-    # Require explicit currency symbol or MRP/Price label to avoid false positives on numbers
+    mrp_pattern = re.compile(
+        r"(?:\bM\.?\s*R\.?\s*P\.?|\bmaximum\s+retail\s+price\b)"
+        r"\s*[:\-]?\s*(?P<currency_before>rs\.?|inr|usd|\$|€|£|₹)?\s*"
+        r"(?P<amount>\d+(?:[.,]\d{1,2})?)(?!\d)\s*"
+        r"(?P<currency_after>rs\.?|inr|usd)?",
+        re.IGNORECASE,
+    )
+    unit_price_label = re.compile(r"\b(?:usp|unit\s+price)\b", re.IGNORECASE)
+    unit_price_suffix = re.compile(
+        r"^\s*(?:/\s*(?:ml|g|100\s*g?)\b|\bper\s+(?:ml|gram|100(?:\s*(?:g|grams?))?)\b)",
+        re.IGNORECASE,
+    )
+
+    def has_unit_price_context(line: str, end: int) -> bool:
+        return (
+            unit_price_label.search(line[:end]) is not None
+            or unit_price_suffix.search(line[end:]) is not None
+        )
+
+    for line in lines:
+        match = mrp_pattern.search(line)
+        if match and unit_price_suffix.search(line[match.end():]) is None:
+            currency = match.group("currency_before") or match.group("currency_after") or ""
+            return f"{currency}{match.group('amount')}"
+
+    # Require explicit currency symbol or Price/Cost/Retail label to avoid false positives.
     price_patterns = [
         re.compile(r"(?:mrp|price|cost|retail)\s*[:\-]?\s*((?:rs\.?|inr|usd|\$|€|£|₹)\s*\d+(?:[.,]\d{1,2})?)", re.IGNORECASE),
         re.compile(r"(?:mrp|price)\s*[:\-]?\s*(\d+(?:[.,]\d{1,2})?\s*(?:rs\.?|inr|usd))", re.IGNORECASE),
@@ -337,9 +397,81 @@ def _extract_price(lines: List[str]) -> Optional[str]:
     for line in lines:
         for pat in price_patterns:
             m = pat.search(line)
-            if m:
+            if m and not has_unit_price_context(line, m.end(1)):
                 return m.group(1).strip()
     return None
+
+def _add_months(value: date, months: int) -> date:
+    month_index = value.year * 12 + value.month - 1 + months
+    year, month_index = divmod(month_index, 12)
+    month = month_index + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+def _extract_duration_expiry(
+    lines: List[str],
+    manufacturing_date: ExtractedDateInfo,
+) -> ExtractedDateInfo:
+    label_re = re.compile(
+        r"^\s*(?:use\s+(?:before|within)|best\s+before|expiry|exp\.?)\s*[:\-]?",
+        re.IGNORECASE,
+    )
+    duration_re = re.compile(
+        r"\b(?P<count>\d+)\s*(?P<unit>months?|years?)\s+"
+        r"(?:from|after)\s+(?:the\s+)?"
+        r"(?:(?:date\s+of\s+)?manufactur(?:e|ing)|mfg\.?(?:\s+date)?|"
+        r"mfd\.?(?:\s+date)?|pack(?:ing|ed)?(?:\s+date)?)\b",
+        re.IGNORECASE,
+    )
+
+    for line in lines:
+        if not label_re.search(line):
+            continue
+        match = duration_re.search(line)
+        if not match:
+            continue
+        if (
+            not manufacturing_date.detected
+            or not manufacturing_date.is_valid
+            or not manufacturing_date.normalized_date
+        ):
+            return ExtractedDateInfo()
+
+        normalized_mfg = manufacturing_date.normalized_date
+        month_precision = re.fullmatch(r"\d{4}-\d{2}", normalized_mfg) is not None
+        if month_precision:
+            year, month = (int(value) for value in normalized_mfg.split("-"))
+            mfg_day = date(year, month, 1)
+        else:
+            mfg_day = date.fromisoformat(normalized_mfg)
+
+        count = int(match.group("count"))
+        unit = match.group("unit").lower()
+        months = count * 12 if unit.startswith("year") else count
+        expiry_day = _add_months(mfg_day, months)
+        if month_precision:
+            expiry_day = date(
+                expiry_day.year,
+                expiry_day.month,
+                calendar.monthrange(expiry_day.year, expiry_day.month)[1],
+            )
+        return ExtractedDateInfo(
+            detected=True,
+            raw_value=line,
+            normalized_date=expiry_day.isoformat(),
+            is_valid=True,
+            validation_message=(
+                f"Calculated: {count} {unit} after the manufacturing date "
+                f"{manufacturing_date.raw_value}. Not printed as a date on the label."
+            ),
+        )
+    return ExtractedDateInfo()
+
+def _date_from_normalized(value: str) -> date:
+    month_match = re.fullmatch(r"(\d{4})-(\d{2})", value)
+    if month_match:
+        return date(int(month_match.group(1)), int(month_match.group(2)), 1)
+    return date.fromisoformat(value)
 
 def parse_label_text(raw_text: str, reference_date: Optional[date] = None) -> Dict[str, object]:
     """
@@ -353,15 +485,24 @@ def parse_label_text(raw_text: str, reference_date: Optional[date] = None) -> Di
     product_name = _extract_product_name(lines)
     ingredients, ingredients_raw, allergens = _extract_ingredients_and_allergens(raw_text, lines)
     nutrition = _extract_nutrition(lines)
-    mfg_date = _extract_labeled_date(lines, [r"mfg", r"mfd", r"manufactured", r"pkd", r"packed"])
-    exp_date = _extract_labeled_date(lines, [r"exp", r"expiry", r"best\s+before", r"use\s+by", r"bb"])
+    mfg_date = _extract_labeled_date(
+        lines,
+        [r"mfg\.?", r"mfd\.?", r"manufactur(?:ed|ing|e)", r"pkd\.?", r"packed"],
+        preserve_month_precision=True,
+    )
+    exp_date = _extract_labeled_date(
+        lines,
+        [r"exp\.?", r"expiry", r"best\s+before", r"use\s+(?:by|before)", r"bb"],
+    )
+    if not exp_date.detected:
+        exp_date = _extract_duration_expiry(lines, mfg_date)
     price = _extract_price(lines)
     barcode = _extract_barcode(lines)
 
     # Strict date validation & warning generation
     date_warnings: List[DateWarning] = []
     if exp_date.detected and exp_date.is_valid and exp_date.normalized_date:
-        exp_dt = date.fromisoformat(exp_date.normalized_date)
+        exp_dt = _date_from_normalized(exp_date.normalized_date)
         days_left = (exp_dt - today).days
         if days_left < 0:
             date_warnings.append(
@@ -384,7 +525,7 @@ def parse_label_text(raw_text: str, reference_date: Optional[date] = None) -> Di
         mfg_date.detected and mfg_date.is_valid and mfg_date.normalized_date
         and exp_date.detected and exp_date.is_valid and exp_date.normalized_date
     ):
-        if date.fromisoformat(mfg_date.normalized_date) > date.fromisoformat(exp_date.normalized_date):
+        if _date_from_normalized(mfg_date.normalized_date) > _date_from_normalized(exp_date.normalized_date):
             date_warnings.append(
                 DateWarning(
                     severity="warning",

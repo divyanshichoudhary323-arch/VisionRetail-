@@ -1,5 +1,7 @@
+import calendar
+import re
 from datetime import date
-from typing import Optional
+from typing import Optional, Tuple
 
 from backend.app.core.config import settings
 from backend.app.schemas.ocr import OCRStatusResponse, SmartLabelResponse
@@ -36,6 +38,7 @@ class SmartLabelService:
         quality_message: Optional[str] = None,
         image_metadata: Optional[dict] = None,
         reference_date: Optional[date] = None,
+        framing_hint: Optional[str] = None,
     ) -> SmartLabelResponse:
         is_hindi = "hi" in language.lower()
         clean_text = raw_text or ""
@@ -77,6 +80,7 @@ class SmartLabelService:
             disclaimer=disclaimer,
             poor_image_quality=is_poor,
             quality_message=quality_message,
+            framing_hint=framing_hint,
             raw_ocr_text=clean_text,
             product_name=parsed["product_name"],
             ingredients=parsed["ingredients"],
@@ -129,6 +133,7 @@ class SmartLabelService:
             poor_quality=ocr_res.poor_quality,
             quality_message=ocr_res.quality_message,
             image_metadata=metadata,
+            framing_hint=ocr_res.framing_hint,
         )
 
     def _build_spoken_summary(
@@ -149,6 +154,24 @@ class SmartLabelService:
 
         parts_en = []
         parts_hi = []
+        hindi_months = (
+            "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून",
+            "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर",
+        )
+
+        def format_date(value: str, month_only: bool = False) -> Tuple[str, str]:
+            if month_only or re.fullmatch(r"\d{4}-\d{2}", value):
+                year_text, month_text = value[:7].split("-")
+                month = int(month_text)
+                return (
+                    f"{calendar.month_name[month]} {year_text}",
+                    f"{hindi_months[month - 1]} {year_text}",
+                )
+            parsed_date = date.fromisoformat(value)
+            return (
+                f"{calendar.month_name[parsed_date.month]} {parsed_date.day}, {parsed_date.year}",
+                f"{parsed_date.day} {hindi_months[parsed_date.month - 1]} {parsed_date.year}",
+            )
 
         if parsed["product_name"]:
             parts_en.append(f"Product: {parsed['product_name']}.")
@@ -157,34 +180,85 @@ class SmartLabelService:
             parts_en.append("Product name not detected.")
             parts_hi.append("उत्पाद का नाम नहीं मिला।")
 
-        for w in parsed["date_warnings"]:
-            parts_en.append(w.message)
-            parts_hi.append(w.message)
+        price = parsed["price"]
+        if price:
+            rupee_price = re.fullmatch(r"₹\s*(\d+(?:[.,]\d{1,2})?)", price)
+            if rupee_price:
+                amount = rupee_price.group(1).replace(",", ".")
+                rupees_text, _, paise_text = amount.partition(".")
+                rupees_text = str(int(rupees_text))
+                paise = int((paise_text + "00")[:2]) if paise_text else 0
+                if paise:
+                    parts_en.append(f"MRP {rupees_text} rupees and {paise} paise.")
+                    parts_hi.append(f"एमआरपी {rupees_text} रुपये {paise} पैसे।")
+                else:
+                    parts_en.append(f"MRP {rupees_text} rupees.")
+                    parts_hi.append(f"एमआरपी {rupees_text} रुपये।")
+            else:
+                parts_en.append(f"Price: {price}.")
+                parts_hi.append(f"कीमत: {price}।")
 
         exp = parsed["expiry_date"]
-        if exp.detected and exp.is_valid and not parsed["date_warnings"]:
-            parts_en.append(f"Expiry date: {exp.normalized_date}.")
-            parts_hi.append(f"समाप्ति तिथि: {exp.normalized_date}।")
+        if exp.detected and exp.is_valid and exp.normalized_date:
+            calculated = exp.validation_message.startswith("Calculated:")
+            mfg = parsed["manufacturing_date"]
+            month_only = (
+                "month/year" in exp.validation_message.lower()
+                or (
+                    calculated
+                    and mfg.normalized_date
+                    and re.fullmatch(r"\d{4}-\d{2}", mfg.normalized_date) is not None
+                )
+            )
+            expiry_en, expiry_hi = format_date(exp.normalized_date, month_only)
+            if calculated:
+                interval = re.search(
+                    r"Calculated:\s*(\d+)\s+(months?|years?)",
+                    exp.validation_message,
+                    re.IGNORECASE,
+                )
+                if interval:
+                    count, unit = interval.group(1), interval.group(2).lower()
+                    parts_en.append(
+                        f"Expiry: expires {expiry_en}, calculated as {count} {unit} after manufacture."
+                    )
+                    unit_hi = "महीने" if unit.startswith("month") else "वर्ष"
+                    parts_hi.append(
+                        f"समाप्ति: {expiry_hi} में समाप्त होगा, निर्माण के {count} {unit_hi} बाद गणना की गई।"
+                    )
+                else:
+                    parts_en.append(f"Expiry: {expiry_en}, calculated from the manufacturing date.")
+                    parts_hi.append(f"समाप्ति: निर्माण तिथि से गणना करके {expiry_hi}।")
+            else:
+                parts_en.append(f"Expiry: {expiry_en}.")
+                parts_hi.append(f"समाप्ति: {expiry_hi}।")
         elif not exp.detected:
             parts_en.append("Expiry date not detected.")
             parts_hi.append("समाप्ति तिथि नहीं मिली।")
-
-        if parsed["price"]:
-            parts_en.append(f"Price: {parsed['price']}.")
-            parts_hi.append(f"कीमत: {parsed['price']}।")
-
-        if parsed["allergens"]:
-            allergen_str = ", ".join(parsed["allergens"])
-            parts_en.append(f"Allergen alert: contains {allergen_str}.")
-            parts_hi.append(f"एलर्जी चेतावनी: {allergen_str} शामिल है।")
-
-        if parsed["ingredients"]:
-            ing_preview = ", ".join(parsed["ingredients"][:6])
-            parts_en.append(f"Ingredients: {ing_preview}.")
-            parts_hi.append(f"सामग्री: {ing_preview}।")
         else:
-            parts_en.append("Ingredients not detected.")
-            parts_hi.append("सामग्री नहीं मिली।")
+            parts_en.append("Expiry date could not be validated.")
+            parts_hi.append("समाप्ति तिथि सत्यापित नहीं हो सकी।")
+
+        mfg = parsed["manufacturing_date"]
+        if mfg.detected and mfg.is_valid and mfg.normalized_date:
+            mfg_en, mfg_hi = format_date(mfg.normalized_date)
+            parts_en.append(f"Manufacturing date: {mfg_en}.")
+            parts_hi.append(f"निर्माण तिथि: {mfg_hi}।")
+        elif not mfg.detected:
+            parts_en.append("Manufacturing date not detected.")
+            parts_hi.append("निर्माण तिथि नहीं मिली।")
+        else:
+            parts_en.append("Manufacturing date could not be validated.")
+            parts_hi.append("निर्माण तिथि सत्यापित नहीं हो सकी।")
+
+        barcode = parsed["barcode"]
+        if barcode.detected and barcode.value:
+            parts_en.append(f"Barcode: {barcode.value}.")
+            parts_hi.append(f"बारकोड: {barcode.value}।")
+
+        for warning in parsed["date_warnings"]:
+            parts_en.append(warning.message)
+            parts_hi.append(warning.message)
 
         if is_hindi:
             return prefix_hi + " ".join(parts_hi)

@@ -49,6 +49,7 @@ export interface SmartLabelResponse {
   disclaimer?: string | null;
   poor_image_quality: boolean;
   quality_message?: string | null;
+  framing_hint?: string | null;
   raw_ocr_text: string;
   product_name?: string | null;
   ingredients: string[];

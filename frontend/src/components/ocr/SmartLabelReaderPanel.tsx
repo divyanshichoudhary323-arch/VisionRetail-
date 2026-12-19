@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useCamera } from '@/hooks/useCamera';
+import { useGuidedRead, GuidedOutcome } from '@/hooks/useGuidedRead';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import { useLiveAnnouncer } from '@/components/common/LiveAnnouncer';
 import { useAuth } from '@/context/AuthContext';
@@ -41,6 +43,43 @@ import {
 
 const ALLOWED_EXTENSIONS = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 
+const GUIDE_TEXT: Record<string, { en: string; hi: string }> = {
+  MOVE_LEFT: { en: 'Move the package a little to the left.', hi: 'पैकेट को थोड़ा बाईं ओर ले जाएं।' },
+  MOVE_RIGHT: { en: 'Move the package a little to the right.', hi: 'पैकेट को थोड़ा दाईं ओर ले जाएं।' },
+  MOVE_UP: { en: 'Move the package a little up.', hi: 'पैकेट को थोड़ा ऊपर ले जाएं।' },
+  MOVE_DOWN: { en: 'Move the package a little down.', hi: 'पैकेट को थोड़ा नीचे ले जाएं।' },
+  CLOSER: { en: 'Bring the package a little closer.', hi: 'पैकेट को थोड़ा करीब लाएं।' },
+  FARTHER: { en: 'Move the package a little farther away.', hi: 'पैकेट को थोड़ा दूर ले जाएं।' },
+  TILT: { en: 'Tilt the package a little to avoid the glare.', hi: 'चमक से बचने के लिए पैकेट को थोड़ा झुकाएं।' },
+  TURN_OVER: {
+    en: 'Turn the package around. Look for the side with the printed details.',
+    hi: 'पैकेट को पलटें। जिस तरफ तारीख और कीमत छपी हो वह दिखाएं।',
+  },
+  DARK: { en: 'It is too dark. Move to a brighter place.', hi: 'रोशनी कम है। कृपया तेज़ रोशनी में जाएं।' },
+  NO_LABEL: { en: 'I cannot see the package. Hold it in front of the camera.', hi: 'पैकेट नहीं दिख रहा। उसे कैमरे के सामने पकड़ें।' },
+  DEFAULT: { en: 'Move the package slowly in front of the camera.', hi: 'पैकेट को धीरे-धीरे कैमरे के सामने घुमाएं।' },
+};
+
+function isClearRead(res: SmartLabelResponse): boolean {
+  if (res.poor_image_quality) return false;
+  const hard = [
+    Boolean(res.price),
+    res.manufacturing_date.detected,
+    res.expiry_date.detected,
+    res.barcode.detected,
+  ].filter(Boolean).length;
+  return hard >= 2 || (hard >= 1 && Boolean(res.product_name));
+}
+
+function pickGuide(hint: string | null | undefined, unclearCount: number, flip: boolean, hindi: boolean): string {
+  let key = (hint || '').toUpperCase();
+  if (unclearCount % 4 === 0 || key === 'GOOD') key = 'TURN_OVER';
+  if (flip && key === 'MOVE_LEFT') key = 'MOVE_RIGHT';
+  else if (flip && key === 'MOVE_RIGHT') key = 'MOVE_LEFT';
+  const entry = GUIDE_TEXT[key] ?? GUIDE_TEXT.DEFAULT;
+  return hindi ? entry.hi : entry.en;
+}
+
 export const SmartLabelReaderPanel: React.FC = () => {
   const [statusInfo, setStatusInfo] = useState<OCRStatusResponse | null>(null);
   const [language, setLanguage] = useState<'en-US' | 'hi-IN'>(() => getLocalPreferences().language === 'hi-IN' ? 'hi-IN' : 'en-US');
@@ -54,6 +93,12 @@ export const SmartLabelReaderPanel: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { announce } = useLiveAnnouncer();
   const isHindi = language === 'hi-IN';
+
+  useEffect(() => {
+    const onLang = (e: Event) => setLanguage((e as CustomEvent<'en-US' | 'hi-IN'>).detail);
+    window.addEventListener('vr:language', onLang);
+    return () => window.removeEventListener('vr:language', onLang);
+  }, []);
 
   const {
     videoRef,
@@ -71,6 +116,7 @@ export const SmartLabelReaderPanel: React.FC = () => {
   const {
     isSupported: ttsSupported,
     isSpeaking,
+    isPreparingSpeech,
     autoSpeak,
     speak,
     stopSpeaking,
@@ -89,7 +135,7 @@ export const SmartLabelReaderPanel: React.FC = () => {
   }, [previewUrl]);
 
   const runOCR = useCallback(
-    async (file: File, source: 'camera' | 'upload') => {
+    async (file: File, source: 'camera' | 'upload'): Promise<SmartLabelResponse | null> => {
       setErrorMsg(null);
       setResult(null);
       setIsReading(true);
@@ -131,6 +177,7 @@ export const SmartLabelReaderPanel: React.FC = () => {
           speak(res.spoken_summary, language);
         }
         announce(res.spoken_summary, 'assertive');
+        return res;
       } catch (err: any) {
         setIsReading(false);
         const msg =
@@ -138,6 +185,7 @@ export const SmartLabelReaderPanel: React.FC = () => {
           'OCR Smart Label Reader service failed. Please verify backend connection and try again.';
         setErrorMsg(msg);
         announce(msg, 'assertive');
+        return null;
       }
     },
     [announce, autoSpeak, demoScenario, isHindi, language, speak, stopSpeaking, ttsSupported, token]
@@ -194,6 +242,137 @@ export const SmartLabelReaderPanel: React.FC = () => {
     });
     announce('Cleared previous label scan. Ready to capture or upload another label.', 'polite');
   };
+
+  // ---- Guided hands-free reading ----
+  const lastSignatureRef = useRef('');
+  const unclearCountRef = useRef(0);
+  const flip = facingMode !== 'environment'; // a front camera mirrors left and right
+
+  const sayShort = useCallback(
+    (text: string) => {
+      announce(text, 'polite');
+      if (ttsSupported) speak(text, language);
+    },
+    [announce, speak, ttsSupported, language]
+  );
+
+  const readGuided = useCallback(
+    async (file: File): Promise<GuidedOutcome> => {
+      try {
+        const res = await readProductLabelImage(file, {
+          language,
+          source: 'camera',
+          demoScenario: demoScenario || undefined,
+        });
+        if (isClearRead(res)) {
+          unclearCountRef.current = 0;
+          const signature = [
+            res.product_name,
+            res.price,
+            res.manufacturing_date.normalized_date,
+            res.expiry_date.normalized_date,
+          ].join('|');
+          if (signature === lastSignatureRef.current) return 'clear'; // same label again: stay quiet
+          lastSignatureRef.current = signature;
+          setErrorMsg(null);
+          setResult(res);
+          if (token) {
+            void saveHistoryItem(token, {
+              scan_type: 'ocr',
+              product_name: res.product_name || 'Unidentified label',
+              category: 'Product label',
+              summary: res.spoken_summary,
+              details: { raw_ocr_text: res.raw_ocr_text, ingredients: res.ingredients, allergens: res.allergens, nutrition: res.nutritional_info, expiry_date: res.expiry_date, warnings: res.date_warnings, price: res.price, barcode: res.barcode },
+              is_simulated: res.is_simulated,
+            }).catch(() => announce('The label was read, but it could not be saved to scan history.', 'polite'));
+          }
+          announce(res.spoken_summary, 'assertive');
+          if (ttsSupported && autoSpeak) speak(res.spoken_summary, language);
+          return 'clear';
+        }
+        // not clear: only a short direction, never the long summary
+        unclearCountRef.current += 1;
+        sayShort(pickGuide(res.framing_hint, unclearCountRef.current, flip, isHindi));
+        return 'unclear';
+      } catch (err: any) {
+        setErrorMsg(
+          err?.message || 'OCR Smart Label Reader service failed. Please verify backend connection and try again.'
+        );
+        sayShort(isHindi ? 'एक क्षण रुकें।' : 'One moment please.');
+        return 'error';
+      }
+    },
+    [announce, autoSpeak, demoScenario, flip, isHindi, language, sayShort, speak, token, ttsSupported]
+  );
+
+  const {
+    active: guidedActive,
+    start: guidedStart,
+    stop: guidedStop,
+  } = useGuidedRead({
+    videoRef,
+    isStreaming,
+    startCamera,
+    captureFrame,
+    paused: isSpeaking || isPreparingSpeech,
+    onPicture: readGuided,
+    onProblem: (problem) =>
+      sayShort(
+        problem === 'dark'
+          ? isHindi ? GUIDE_TEXT.DARK.hi : GUIDE_TEXT.DARK.en
+          : isHindi ? 'कैमरा काम नहीं कर रहा।' : 'I cannot use the camera.'
+      ),
+  });
+
+  const startGuided = useCallback(async () => {
+    unclearCountRef.current = 0;
+    lastSignatureRef.current = '';
+    const ok = await guidedStart();
+    if (ok) {
+      sayShort(
+        isHindi
+          ? 'पैकेट को कैमरे के सामने रखें। मैं आपको बताता रहूँगा।'
+          : 'Hold the package in front of the camera. I will guide you.'
+      );
+    }
+  }, [guidedStart, isHindi, sayShort]);
+
+  // Started by the voice assistant ("read label"): begin auto read by itself.
+  const location = useLocation();
+  const autostartStamp = (location.state as { autostart?: number | boolean } | null)?.autostart;
+  const lastAutostart = useRef<unknown>(null);
+  useEffect(() => {
+    if (autostartStamp && lastAutostart.current !== autostartStamp) {
+      lastAutostart.current = autostartStamp;
+      void startGuided();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autostartStamp]);
+
+  // The voice assistant says "stop": stop auto read and switch the camera off.
+  useEffect(() => {
+    const onStop = () => {
+      guidedStop();
+      stopCamera();
+      stopSpeaking();
+    };
+    window.addEventListener('vr:stop', onStop);
+    return () => window.removeEventListener('vr:stop', onStop);
+  });
+
+  // Alt+A starts or stops auto read.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.code === 'KeyA') {
+        e.preventDefault();
+        if (guidedActive) guidedStop();
+        else void startGuided();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   const isDemoActive = statusInfo ? !statusInfo.ocr_configured : true;
   const activeCameraAlert =
@@ -302,6 +481,38 @@ export const SmartLabelReaderPanel: React.FC = () => {
           </div>
         </div>
       )}
+
+      <Card className="border-cyan/60 p-4 sm:p-6 space-y-3 text-left">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-cyan" aria-hidden="true" />
+              Hands-Free Auto Read
+            </h2>
+            <p className="text-sm text-silver-muted">
+              Say &ldquo;read label&rdquo; or press <strong className="text-white">Alt + A</strong>, then hold the
+              package in front of the camera and move it as prompted. It is read automatically and the result is
+              spoken.
+            </p>
+          </div>
+          <Button
+            variant={guidedActive ? 'warning' : 'accent'}
+            size="lg"
+            onClick={() => {
+              if (guidedActive) guidedStop();
+              else void startGuided();
+            }}
+            disabled={isReading && !guidedActive}
+            leftIcon={<Sparkles className="w-5 h-5" aria-hidden="true" />}
+            className="font-bold justify-center"
+          >
+            {guidedActive ? 'Stop Auto Read' : 'Start Auto Read'}
+          </Button>
+        </div>
+        <p role="status" aria-live="polite" className="text-sm font-semibold text-cyan">
+          {guidedActive ? 'Reading... move the package slowly in front of the camera.' : 'Auto read is off.'}
+        </p>
+      </Card>
 
       {/* 2. Camera Capture & Image Upload */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

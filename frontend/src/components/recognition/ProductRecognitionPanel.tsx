@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useCamera } from '@/hooks/useCamera';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import { useAutoCapture } from '@/hooks/useAutoCapture';
@@ -51,6 +52,12 @@ export const ProductRecognitionPanel: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { announce } = useLiveAnnouncer();
   const isHindi = language === 'hi-IN';
+
+  useEffect(() => {
+    const onLang = (e: Event) => setLanguage((e as CustomEvent<'en-US' | 'hi-IN'>).detail);
+    window.addEventListener('vr:language', onLang);
+    return () => window.removeEventListener('vr:language', onLang);
+  }, []);
 
   const {
     videoRef,
@@ -244,6 +251,25 @@ export const ProductRecognitionPanel: React.FC = () => {
     },
     announce: announceHint,
     debug: true,
+  });
+
+  // Started by the voice assistant (or the simple home): begin auto scan by itself.
+  const location = useLocation();
+  const autostartStamp = (location.state as { autostart?: number | boolean } | null)?.autostart;
+  const lastAutostart = useRef<unknown>(null);
+  useEffect(() => {
+    if (autostartStamp && lastAutostart.current !== autostartStamp) {
+      lastAutostart.current = autostartStamp;
+      void autoScan.start();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autostartStamp]);
+
+  // The voice assistant says "stop": stop auto scan.
+  useEffect(() => {
+    const onStop = () => autoScan.stop();
+    window.addEventListener('vr:stop', onStop);
+    return () => window.removeEventListener('vr:stop', onStop);
   });
 
   const {

@@ -1,11 +1,14 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { LiveAnnouncerProvider } from '@/components/common/LiveAnnouncer';
 import { AuthProvider } from '@/context/AuthContext';
 import { SkipLink } from '@/components/common/SkipLink';
 import { Navbar } from '@/components/common/Navbar';
 import { Footer } from '@/components/common/Footer';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
+import { VoiceAgent } from '@/components/voice/VoiceAgent';
+import { SimpleHomePage } from '@/pages/simple/SimpleHomePage';
+import { SIMPLE_MODE, VOICE_AGENT } from '@/config/features';
 
 // Pages
 import { LandingPage } from '@/pages/LandingPage';
@@ -24,6 +27,13 @@ import { SmartLabelReaderPage } from '@/pages/ocr/SmartLabelReaderPage';
 import { ProductSearchComparePage } from '@/pages/products/ProductSearchComparePage';
 import { NotFound } from '@/pages/NotFound';
 
+// Hides its children on the simple home screen only.
+const HideOnSimple: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { pathname } = useLocation();
+  const isSimple = pathname === '/simple' || (SIMPLE_MODE && pathname === '/');
+  return isSimple ? null : <>{children}</>;
+};
+
 export const App: React.FC = () => {
   return (
     <BrowserRouter>
@@ -34,7 +44,7 @@ export const App: React.FC = () => {
             <SkipLink />
 
             {/* Navigation Bar */}
-            <Navbar />
+            <HideOnSimple><Navbar /></HideOnSimple>
 
             {/* Main Landmark Container */}
             <main
@@ -44,7 +54,8 @@ export const App: React.FC = () => {
             >
               <Routes>
                 {/* Landing & Public Pages */}
-                <Route path="/" element={<LandingPage />} />
+                <Route path="/" element={SIMPLE_MODE ? <SimpleHomePage /> : <LandingPage />} />
+                <Route path="/simple" element={<SimpleHomePage />} />
                 <Route path="/design-system" element={<DesignSystemShowcase />} />
                 <Route path="/components" element={<ComponentLibrary />} />
                 <Route path="/health" element={<HealthStatusPage />} />
@@ -129,7 +140,8 @@ export const App: React.FC = () => {
             </main>
 
             {/* Footer */}
-            <Footer />
+            <HideOnSimple><Footer /></HideOnSimple>
+            {VOICE_AGENT && <VoiceAgent />}
           </div>
         </AuthProvider>
       </LiveAnnouncerProvider>

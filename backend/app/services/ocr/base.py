@@ -17,6 +17,7 @@ class OCRExtractionResult:
     poor_quality: bool = False
     quality_message: Optional[str] = None
     status_message: str = ""
+    framing_hint: Optional[str] = None
 
 class OCRProviderAdapter(ABC):
     """Abstract adapter for OCR engines (Tesseract, OCR.space, Cloud Vision, etc.)."""
